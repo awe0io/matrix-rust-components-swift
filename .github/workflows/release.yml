@@ -1,16 +1,12 @@
 name: Release
 
 on:
-  schedule:
-    # Every Monday at 03:00 UTC, but only releasing on even ISO weeks (see the
-    # prepare job), as cron can't express every other week.
-    - cron: "0 3 * * 1"
   workflow_dispatch:
     inputs:
       rust-ref:
         description: "matrix-rust-sdk branch, tag or commit SHA to release"
         required: true
-        default: main
+        default: beam-26.12.07
       version:
         description: "Custom version, defaults to a calendar version such as 26.12.31"
         required: false
@@ -26,7 +22,6 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  XCODE_PATH: /Applications/Xcode_27.2.app
   PROFILE: small-release-stripped
 
 jobs:
@@ -56,7 +51,7 @@ jobs:
           if [[ "$RUST_REF" =~ ^[0-9a-f]{40}$ ]]; then
             sha="$RUST_REF"
           else
-            sha=$(git ls-remote https://github.com/matrix-org/matrix-rust-sdk "refs/heads/$RUST_REF" "refs/tags/$RUST_REF" | head -1 | cut -f1)
+            sha=$(git ls-remote https://github.com/awe0io/matrix-rust-sdk "refs/heads/$RUST_REF" "refs/tags/$RUST_REF" | head -1 | cut -f1)
           fi
           if [[ -z "$sha" ]]; then
             echo "::error::Unknown matrix-rust-sdk ref $RUST_REF"
@@ -85,13 +80,12 @@ jobs:
     name: Build ${{ matrix.target }}
     needs: prepare
     if: needs.prepare.outputs.skip != 'true'
-    runs-on: xcode-27
+    runs-on: macos-26
     timeout-minutes: 120
     permissions:
       contents: read
     strategy:
-      # Leave some of the organisation's macOS runners to the SDK's CI.
-      max-parallel: 3
+      max-parallel: 5
       matrix:
         # Keep in sync with the targets assembled in the release job.
         target:
@@ -103,12 +97,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: matrix-org/matrix-rust-sdk
+          repository: awe0io/matrix-rust-sdk
           ref: ${{ needs.prepare.outputs.sha }}
           persist-credentials: false
 
       - name: Select Xcode
-        run: sudo xcode-select -s "$XCODE_PATH"
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
 
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
@@ -130,14 +126,14 @@ jobs:
   release:
     name: Create GitHub release
     needs: [prepare, build]
-    runs-on: xcode-27
-    timeout-minutes: 30
+    runs-on: macos-26
+    timeout-minutes: 45
     permissions:
       contents: write
     env:
       TARGETS: aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios aarch64-apple-darwin x86_64-apple-darwin
       VERSION: ${{ needs.prepare.outputs.version }}
-      RUST_REF: ${{ inputs.rust-ref || 'main' }}
+      RUST_REF: ${{ inputs.rust-ref || 'beam-26.12.07' }}
     steps:
       # Tools/Release expects the SDK to be checked out next to this repo.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -147,7 +143,7 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: matrix-org/matrix-rust-sdk
+          repository: awe0io/matrix-rust-sdk
           ref: ${{ needs.prepare.outputs.sha }}
           path: matrix-rust-sdk
           persist-credentials: false
@@ -158,7 +154,9 @@ jobs:
         run: git checkout -B "$RUST_REF"
 
       - name: Select Xcode
-        run: sudo xcode-select -s "$XCODE_PATH"
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
 
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:

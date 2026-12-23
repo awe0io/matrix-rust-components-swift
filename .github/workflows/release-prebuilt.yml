@@ -1,0 +1,102 @@
+name: Release from built libraries
+
+# Only the last step of release.yml: assemble and publish from the libraries an earlier
+# Release run already built (they are kept for one day). For when that run's release job
+# never got a runner.
+on:
+  workflow_dispatch:
+    inputs:
+      run-id:
+        description: "Release run whose lib-* artifacts to use"
+        required: true
+      rust-sha:
+        description: "matrix-rust-sdk commit those libraries were built from"
+        required: true
+      rust-ref:
+        description: "matrix-rust-sdk branch name for the release commit"
+        required: true
+        default: beam-26.12.07
+      version:
+        description: "Version to release"
+        required: true
+      dry-run:
+        description: "Don't push or create the release"
+        type: boolean
+        default: false
+
+permissions: {}
+
+env:
+  PROFILE: small-release-stripped
+
+jobs:
+  release:
+    name: Create GitHub release
+    runs-on: xcode-27
+    timeout-minutes: 45
+    permissions:
+      contents: write
+      actions: read
+    env:
+      TARGETS: aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios aarch64-apple-darwin x86_64-apple-darwin
+      VERSION: ${{ inputs.version }}
+      RUST_REF: ${{ inputs.rust-ref }}
+    steps:
+      # Tools/Release expects the SDK to be checked out next to this repo.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          path: matrix-rust-components-swift
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: awe0io/matrix-rust-sdk
+          ref: ${{ inputs.rust-sha }}
+          path: matrix-rust-sdk
+          persist-credentials: false
+
+      # Name the detached checkout so the release commit mentions the ref.
+      - name: Name the SDK checkout
+        working-directory: matrix-rust-sdk
+        run: git checkout -B "$RUST_REF"
+
+      - name: Select Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: lib-*
+          path: libs
+          run-id: ${{ inputs.run-id }}
+          github-token: ${{ github.token }}
+
+      - name: Assemble the XCFramework
+        working-directory: matrix-rust-sdk
+        run: |
+          args=()
+          for target in $TARGETS; do
+            mkdir -p "target/$target/$PROFILE"
+            mv "../libs/lib-$target/libmatrix_sdk_ffi.a" "target/$target/$PROFILE/"
+            args+=(--target "$target")
+          done
+          cargo xtask swift build-framework --profile "$PROFILE" --prebuilt "${args[@]}"
+
+      - name: Release
+        working-directory: matrix-rust-components-swift
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ inputs.dry-run }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          args=(--skip-build --custom-version "$VERSION")
+          if [[ "$DRY_RUN" == true ]]; then
+            args+=(--local-only)
+          fi
+          swift run --package-path Tools/Release release "${args[@]}"

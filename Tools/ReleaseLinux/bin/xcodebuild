@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+"""Stand-in for `xcodebuild -create-xcframework` on Linux, for static libraries with headers.
+
+An XCFramework is only a directory: one folder per platform plus an Info.plist, nothing is compiled.
+The platform and architectures are read from the Mach-O objects in each library, not guessed from
+its path, and a library that mixes platforms is refused.
+
+    xcodebuild -create-xcframework -library a.a -headers dir [-library …] -output X.xcframework
+"""
+import pathlib
+import plistlib
+import shutil
+import sys
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
+from macho import fail, inspect  # noqa: E402
+
+
+def main(args):
+    if args[:1] != ["-create-xcframework"]:
+        fail(f"only -create-xcframework is supported, got {args}")
+    libraries, output = [], None
+    options = iter(args[1:])
+    for option in options:
+        value = next(options, None) or fail(f"{option} needs a value")
+        if option == "-library":
+            libraries.append([pathlib.Path(value), None])
+        elif option == "-headers" and libraries:
+            libraries[-1][1] = pathlib.Path(value)
+        elif option == "-output":
+            output = pathlib.Path(value)
+        else:
+            fail(f"unknown option {option}")
+    if not libraries or output is None or output.exists():
+        fail("needs libraries and an -output that doesn't exist yet")
+
+    entries = []
+    for library, headers in libraries:
+        architectures, platform, variant = inspect(library)
+        identifier = "-".join(filter(None, [platform, "_".join(architectures), variant]))
+        folder = output / identifier
+        if headers is None or folder.exists():
+            fail(f"no headers for, or two libraries for, {identifier}")
+        folder.mkdir(parents=True)
+        shutil.copyfile(library, folder / library.name)
+        shutil.copytree(headers, folder / "Headers")
+        entry = {
+            "BinaryPath": library.name,
+            "HeadersPath": "Headers",
+            "LibraryIdentifier": identifier,
+            "LibraryPath": library.name,
+            "SupportedArchitectures": architectures,
+            "SupportedPlatform": platform,
+        }
+        if variant:
+            entry["SupportedPlatformVariant"] = variant
+        entries.append(entry)
+    entries.sort(key=lambda entry: entry["LibraryIdentifier"])
+    with open(output / "Info.plist", "wb") as file:
+        plistlib.dump(
+            {"AvailableLibraries": entries, "CFBundlePackageType": "XFWK", "XCFrameworkFormatVersion": "1.0"}, file
+        )
+    print(f"xcframework written to {output}: {', '.join(e['LibraryIdentifier'] for e in entries)}")
+
+
+main(sys.argv[1:])

@@ -13,6 +13,8 @@ Please note: The Swift components for the Rust SDK are unstable meaning that the
 Whenever a new release of the underlying components is available, we need to tag a new release in this repo to make them available to Swift components. 
 This is done with the [release script](Tools/Release/README.md) found in the Tools directory. 
 
+In this fork, run the `Release` workflow instead. It builds each target on a macOS runner, then assembles and publishes the framework on Linux with [Tools/ReleaseLinux](Tools/ReleaseLinux/release.sh). Targets that got no macOS runner are rerun automatically. To publish again from libraries that are already built, run `Release from built libraries`.
+
 ## Testing locally
 
 As the package vendors a pre-built binary of the SDK, all local development is done via the SDK's repo instead of this one.

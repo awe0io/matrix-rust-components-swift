@@ -1,0 +1,49 @@
+name: Rerun stranded builds
+
+# GitHub cancels a job after about 15 minutes without a macOS runner ("The job was not acquired by
+# Runner of type hosted"). Shortages last hours, so wait longer each time instead of retrying at once:
+# every failed attempt also sends a notification. Built targets are kept, only the missing ones rerun.
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+
+concurrency:
+  group: rerun-stranded-${{ github.event.workflow_run.id }}
+
+jobs:
+  rerun:
+    if: github.event.workflow_run.conclusion == 'cancelled' || github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN: repos/${{ github.repository }}/actions/runs/${{ github.event.workflow_run.id }}
+      ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+      MAX_ATTEMPTS: 15
+    steps:
+      - name: Rerun if jobs only lacked a machine
+        run: |
+          stranded=0
+          while read -r conclusion check; do
+            if gh api "${check#https://api.github.com/}/annotations" --jq '.[].message' | grep -q "not acquired by Runner"; then
+              stranded=$((stranded + 1))
+            elif [ "$conclusion" = failure ]; then
+              echo "A job really failed: leaving the run alone"; exit 0
+            fi
+          done < <(gh api "$RUN/attempts/$ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[] | select(.conclusion == "cancelled" or .conclusion == "failure") | "\(.conclusion) \(.check_run_url)"')
+          [ "$stranded" -gt 0 ] || { echo "Not for want of a machine: leaving the run alone"; exit 0; }
+          if [ "$ATTEMPT" -ge "$MAX_ATTEMPTS" ]; then
+            echo "::error::No machine for $stranded job(s) after $ATTEMPT attempts, giving up"; exit 1
+          fi
+          minutes=$((ATTEMPT * 10)); [ "$minutes" -le 60 ] || minutes=60
+          echo "$stranded job(s) got no machine in attempt $ATTEMPT, trying again in $minutes minutes"
+          sleep "${minutes}m"
+          # Someone may have rerun or replaced it meanwhile.
+          [ "$(gh api "$RUN" --jq '"\(.status) \(.run_attempt)"')" = "completed $ATTEMPT" ] || { echo "Already rerun"; exit 0; }
+          gh api -X POST "$RUN/rerun-failed-jobs"

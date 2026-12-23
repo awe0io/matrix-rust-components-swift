@@ -80,7 +80,7 @@ jobs:
     name: Build ${{ matrix.target }}
     needs: prepare
     if: needs.prepare.outputs.skip != 'true'
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 120
     permissions:
       contents: read
@@ -126,7 +126,7 @@ jobs:
   release:
     name: Create GitHub release
     needs: [prepare, build]
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 45
     permissions:
       contents: write

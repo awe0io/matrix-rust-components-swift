@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+"""Stand-in for `lipo -create` on Linux, for static libraries of one architecture each.
+
+A universal library is a header followed by the thin libraries, byte for byte. LLVM's llvm-lipo also
+does this, but parses every member first and refuses bitcode from a newer LLVM than itself, which is
+what current Rust toolchains leave in the library.
+
+    lipo -create a.a b.a -output universal.a
+"""
+import pathlib
+import struct
+import sys
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
+from macho import FAT_MAGIC, cpu_of, fail  # noqa: E402
+
+ALIGNMENT = 3  # 2^3, what Apple's lipo uses for static libraries
+
+args = sys.argv[1:]
+if len(args) < 4 or args[0] != "-create" or args[-2] != "-output":
+    fail(f"only `-create <libraries> -output <file>` is supported, got {args}")
+libraries = sorted((cpu_of(pathlib.Path(path)), pathlib.Path(path)) for path in args[1:-2])
+if len({cpu for cpu, _ in libraries}) != len(libraries):
+    fail("two libraries have the same architecture")
+
+header = struct.pack(">II", FAT_MAGIC, len(libraries))
+offset = 8 + 20 * len(libraries)
+places = []
+for (cpu, subtype), path in libraries:
+    offset = -(-offset >> ALIGNMENT << ALIGNMENT)
+    size = path.stat().st_size
+    if offset + size >= 1 << 32:
+        fail("too large for a 32-bit universal header")
+    header += struct.pack(">5I", cpu, subtype, offset, size, ALIGNMENT)
+    places.append((offset, path))
+    offset += size
+with open(args[-1], "wb") as output:
+    output.write(header)
+    for offset, path in places:
+        output.write(b"\0" * (offset - output.tell()))
+        output.write(path.read_bytes())

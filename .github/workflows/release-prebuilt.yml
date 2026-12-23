@@ -1,9 +1,16 @@
 name: Release from built libraries
 
-# Only the last step of release.yml: assemble and publish from the libraries an earlier
-# Release run already built (they are kept for one day). For when that run's release job
-# never got a runner.
+# The last step of release.yml: assemble the XCFramework and publish it. Runs on Linux, as nothing is
+# compiled for Apple platforms here (see Tools/ReleaseLinux/release.sh). release.yml calls it; run it
+# by hand to publish from an earlier Release run's libraries, which are kept for 7 days.
 on:
+  workflow_call:
+    inputs:
+      run-id: { type: string, required: true }
+      rust-sha: { type: string, required: true }
+      rust-ref: { type: string, required: true }
+      version: { type: string, required: true }
+      dry-run: { type: boolean, default: false }
   workflow_dispatch:
     inputs:
       run-id:
@@ -20,7 +27,7 @@ on:
         description: "Version to release"
         required: true
       dry-run:
-        description: "Don't push or create the release"
+        description: "Don't push or create the release, keep the result as an artifact"
         type: boolean
         default: false
 
@@ -32,20 +39,22 @@ env:
 jobs:
   release:
     name: Create GitHub release
-    runs-on: xcode-27
+    runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
       contents: write
       actions: read
-    env:
-      TARGETS: aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios aarch64-apple-darwin x86_64-apple-darwin
-      VERSION: ${{ inputs.version }}
-      RUST_REF: ${{ inputs.rust-ref }}
     steps:
-      # Tools/Release expects the SDK to be checked out next to this repo.
+      - name: Only release from main
+        if: ${{ !inputs.dry-run && github.ref != 'refs/heads/main' }}
+        run: |
+          echo "::error::Releases go out from main, use dry-run on other branches"
+          exit 1
+
+      # The branch's tip, not the commit the run started from: a rerun has to push on top of it.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
+          ref: ${{ github.ref }}
           path: matrix-rust-components-swift
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -54,16 +63,6 @@ jobs:
           ref: ${{ inputs.rust-sha }}
           path: matrix-rust-sdk
           persist-credentials: false
-
-      # Name the detached checkout so the release commit mentions the ref.
-      - name: Name the SDK checkout
-        working-directory: matrix-rust-sdk
-        run: git checkout -B "$RUST_REF"
-
-      - name: Select Xcode
-        uses: maxim-lobanov/setup-xcode@v1
-        with:
-          xcode-version: latest-stable
 
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
@@ -76,27 +75,28 @@ jobs:
           run-id: ${{ inputs.run-id }}
           github-token: ${{ github.token }}
 
-      - name: Assemble the XCFramework
-        working-directory: matrix-rust-sdk
-        run: |
-          args=()
-          for target in $TARGETS; do
-            mkdir -p "target/$target/$PROFILE"
-            mv "../libs/lib-$target/libmatrix_sdk_ffi.a" "target/$target/$PROFILE/"
-            args+=(--target "$target")
-          done
-          cargo xtask swift build-framework --profile "$PROFILE" --prebuilt "${args[@]}"
-
-      - name: Release
-        working-directory: matrix-rust-components-swift
+      - name: Assemble and release
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+          LIBS: libs
+          SDK: matrix-rust-sdk
+          RUST_REF: ${{ inputs.rust-ref }}
+          VERSION: ${{ inputs.version }}
+          REPO: ${{ github.repository }}
           DRY_RUN: ${{ inputs.dry-run }}
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          args=(--skip-build --custom-version "$VERSION")
-          if [[ "$DRY_RUN" == true ]]; then
-            args+=(--local-only)
-          fi
-          swift run --package-path Tools/Release release "${args[@]}"
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          matrix-rust-components-swift/Tools/ReleaseLinux/release.sh
+
+      - name: Keep the dry run's result
+        if: ${{ inputs.dry-run }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: dry-run
+          path: |
+            matrix-rust-components-swift/MatrixSDKFFI.xcframework.zip
+            matrix-rust-components-swift/Package.swift
+            matrix-rust-components-swift/Sources
+          compression-level: 0
+          retention-days: 1
